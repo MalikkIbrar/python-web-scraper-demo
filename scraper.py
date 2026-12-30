@@ -65,10 +65,19 @@ def open_with_retry(page, url: str, attempts: int = 3) -> None:
             time.sleep(2 * attempt)
 
 
-def scrape(page, max_pages: int, delay: float = 1.0) -> list[Book]:
+def scrape(page, max_pages: int, delay: float = 1.0, failed: list | None = None) -> list[Book]:
+    """Read up to max_pages. A later page that keeps failing keeps the rows already read."""
     books, url = [], START_URL
     for number in range(1, max_pages + 1):
-        open_with_retry(page, url)
+        try:
+            open_with_retry(page, url)
+        except Error as error:
+            if not books:
+                raise
+            print(f"page {number} failed, keeping {len(books)} books: {error}")
+            if failed is not None:
+                failed.append(url)
+            break
         found = read_page(page)
         books.extend(found)
         print(f"page {number}: {len(found)} books (total {len(books)})")
@@ -112,10 +121,13 @@ def main() -> None:
     args = parser.parse_args()
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        books = scrape(browser.new_page(), args.pages)
+        failed = []
+        books = scrape(browser.new_page(), args.pages, failed=failed)
         browser.close()
     save(books, args.out)
     print(f"saved {len(books)} rows to {args.out}/books.csv and books.xlsx")
+    if failed:
+        raise SystemExit(f"incomplete: stopped at {failed[0]}")
 
 
 if __name__ == "__main__":

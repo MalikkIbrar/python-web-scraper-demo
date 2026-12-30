@@ -1,7 +1,9 @@
 import csv
 
 from openpyxl import load_workbook
+from playwright.sync_api import Error
 
+import scraper
 from scraper import Book, parse_price, save
 
 
@@ -26,3 +28,32 @@ def test_scraped_text_is_never_a_formula(tmp_path):
         assert next(csv.DictReader(handle))["title"] == "'=1+1"
     cell = load_workbook(tmp_path / "books.xlsx")["books"]["A2"]
     assert (cell.value, cell.data_type) == ("=1+1", "s")
+
+
+class NextLink:
+    def count(self):
+        return 1
+
+    def get_attribute(self, name):
+        return "page-2.html"
+
+
+class FakePage:
+    url = scraper.START_URL
+
+    def locator(self, selector):
+        return NextLink()
+
+
+def test_failed_later_page_keeps_rows_already_read(monkeypatch):
+    book = Book("A", 10.5, 4, True, "https://example.com/a")
+
+    def open_page(page, url):
+        if url.endswith("page-2.html"):
+            raise Error("HTTP 500")
+
+    monkeypatch.setattr(scraper, "open_with_retry", open_page)
+    monkeypatch.setattr(scraper, "read_page", lambda page: [book])
+    failed = []
+    assert scraper.scrape(FakePage(), 3, delay=0, failed=failed) == [book]
+    assert failed == [scraper.START_URL + "page-2.html"]
