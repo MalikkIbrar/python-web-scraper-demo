@@ -30,6 +30,13 @@ def parse_price(text: str) -> float:
     return float("".join(c for c in text if c.isdigit() or c == "."))
 
 
+def csv_safe(value):
+    """Stop spreadsheet apps from running scraped text as a formula."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def read_page(page) -> list[Book]:
     books = []
     for card in page.locator("article.product_pod").all():
@@ -79,7 +86,7 @@ def save(books: list[Book], folder: Path) -> None:
     with open(folder / "books.csv", "w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
-        writer.writerows(asdict(b) for b in books)
+        writer.writerows({k: csv_safe(v) for k, v in asdict(b).items()} for b in books)
 
     workbook = Workbook()
     sheet = workbook.active
@@ -89,6 +96,9 @@ def save(books: list[Book], folder: Path) -> None:
         cell.font = Font(bold=True)
     for book in books:
         sheet.append(list(asdict(book).values()))
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"  # text, even if it starts with "="
     for letter, width in zip("ABCDE", (60, 12, 8, 10, 80)):
         sheet.column_dimensions[letter].width = width
     sheet.freeze_panes = "A2"
