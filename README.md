@@ -11,13 +11,17 @@ The demo target is [books.toscrape.com](https://books.toscrape.com), a public si
 - follows the "next" link until the page limit or the last page
 - retries failed page loads with a growing delay
 - waits between pages so the site is not hammered
+- checks the site's `robots.txt` before each page and stops at a disallowed one
 - writes `books.csv` (UTF-8, opens cleanly in Excel) and a formatted `books.xlsx`
+- with `--compare old/books.csv`, writes `changes.csv`: new items, price changes, and items not seen this run
+  (an item can also be "not seen" because it moved past the page limit; if a page fails, no "not seen" rows are written)
 
 ## Run it
 ```bash
 pip install -r requirements.txt
 playwright install chromium
 python scraper.py --pages 3
+python scraper.py --pages 3 --compare output/books.csv   # later run
 ```
 
 ## Test

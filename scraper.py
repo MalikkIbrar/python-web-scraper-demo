@@ -8,6 +8,7 @@ import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from urllib.parse import urljoin
+from urllib.robotparser import RobotFileParser
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -65,10 +66,23 @@ def open_with_retry(page, url: str, attempts: int = 3) -> None:
             time.sleep(2 * attempt)
 
 
-def scrape(page, max_pages: int, delay: float = 1.0, failed: list | None = None) -> list[Book]:
+def load_robots(start_url: str) -> RobotFileParser:
+    """The site's robots.txt rules; a site without the file allows everything."""
+    robots = RobotFileParser(urljoin(start_url, "/robots.txt"))
+    robots.read()
+    return robots
+
+
+def scrape(page, max_pages: int, delay: float = 1.0, failed: list | None = None,
+           robots: RobotFileParser | None = None) -> list[Book]:
     """Read up to max_pages. A later page that keeps failing keeps the rows already read."""
     books, url = [], START_URL
     for number in range(1, max_pages + 1):
+        if robots and not robots.can_fetch("*", url):
+            print(f"robots.txt disallows {url}, stopping with {len(books)} books")
+            if failed is not None:
+                failed.append(url)
+            break
         try:
             open_with_retry(page, url)
         except Error as error:
@@ -79,7 +93,9 @@ def scrape(page, max_pages: int, delay: float = 1.0, failed: list | None = None)
                 failed.append(url)
             break
         found = read_page(page)
-        books.extend(found)
+        seen = {b.url for b in books}
+        # a catalogue that changes mid-run can show the same item on two pages
+        books.extend(b for b in found if b.url not in seen)
         print(f"page {number}: {len(found)} books (total {len(books)})")
         next_link = page.locator("li.next a")
         if not next_link.count():
@@ -114,18 +130,57 @@ def save(books: list[Book], folder: Path) -> None:
     workbook.save(folder / "books.xlsx")
 
 
+def load_prices(path: Path) -> dict[str, float]:
+    """url -> price from a books.csv written by an earlier run."""
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        return {row["url"]: float(row["price_gbp"]) for row in csv.DictReader(handle)}
+
+
+def find_changes(old: dict[str, float], books: list[Book], complete: bool = True) -> list[dict]:
+    """New items, price changes, and items the earlier run had that this one did not see."""
+    changes = []
+    for book in books:
+        before = old.get(book.url)
+        if before != book.price_gbp:
+            changes.append({"change": "new" if before is None else "price",
+                            "old_price": "" if before is None else before,
+                            "new_price": book.price_gbp, "url": book.url})
+    seen = {book.url for book in books}
+    if not complete:  # a failed page would make every later item look missing
+        return changes
+    changes += [{"change": "not seen", "old_price": price, "new_price": "", "url": url}
+                for url, price in old.items() if url not in seen]
+    return changes
+
+
+def save_changes(changes: list[dict], folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "changes.csv", "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["change", "old_price", "new_price", "url"])
+        writer.writeheader()
+        writer.writerows({k: csv_safe(v) for k, v in row.items()} for row in changes)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pages", type=int, default=3, help="catalogue pages to read")
     parser.add_argument("--out", type=Path, default=Path("output"))
+    parser.add_argument("--compare", type=Path, help="books.csv from an earlier run; writes changes.csv")
     args = parser.parse_args()
+    # read first: --compare may point at the file this run is about to overwrite
+    old = load_prices(args.compare) if args.compare else None
     with sync_playwright() as p:
         browser = p.chromium.launch()
         failed = []
-        books = scrape(browser.new_page(), args.pages, failed=failed)
+        books = scrape(browser.new_page(), args.pages, failed=failed,
+                       robots=load_robots(START_URL))
         browser.close()
     save(books, args.out)
     print(f"saved {len(books)} rows to {args.out}/books.csv and books.xlsx")
+    if old is not None:
+        changes = find_changes(old, books, complete=not failed)
+        save_changes(changes, args.out)
+        print(f"{len(changes)} changes written to {args.out}/changes.csv")
     if failed:
         raise SystemExit(f"incomplete: stopped at {failed[0]}")
 
